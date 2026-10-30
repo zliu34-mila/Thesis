@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#050607">
     <title>Wildfire Echo — Particle Landscape</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    >
     <style>
       :root {
         color-scheme: dark;
@@ -35,12 +41,56 @@
       #scene {
         position: fixed;
         inset: 0;
+        z-index: 2;
         touch-action: none;
         cursor: grab;
         outline: none;
+        opacity: 0;
+        transition: opacity 900ms ease;
+      }
+
+      #scene.scene-ready {
+        opacity: 1;
+      }
+
+      #map-transition {
+        position: fixed;
+        z-index: 1;
+        inset: 0;
+        overflow: hidden;
+        opacity: 1;
+        transition: opacity 900ms ease;
+      }
+
+      #map-transition.map-fading {
+        opacity: 0;
+      }
+
+      #map-transition .leaflet-control-container {
+        display: none;
+      }
+
+      #map-transition .leaflet-tile-pane {
+        filter: saturate(0.45) brightness(0.55);
+      }
+
+      .map-transition-marker {
+        pointer-events: none;
+      }
+
+      .map-transition-marker.active {
+        filter: drop-shadow(0 0 8px #ffbd59);
+      }
+
+      .map-transition-marker.inactive {
+        opacity: 0.55;
       }
 
       #scene:active {
+        cursor: grabbing;
+      }
+
+      #scene.is-dragging {
         cursor: grabbing;
       }
 
@@ -351,6 +401,10 @@
         display: none;
       }
 
+      .scene-error button {
+        margin: 8px;
+      }
+
       .scene-error h2 {
         margin: 0 0 8px;
       }
@@ -385,6 +439,80 @@
       .empty-state p {
         color: #989e9a;
         font-size: 0.82rem;
+      }
+
+      .workflow-progress {
+        display: grid;
+        gap: 5px;
+        margin: 10px 0 0;
+        padding: 0;
+        list-style: none;
+        color: #b8bfbb;
+        font-size: 0.7rem;
+      }
+
+      .workflow-progress li[data-state="complete"] {
+        color: #ffcf83;
+      }
+
+      .workflow-progress li[data-state="running"] {
+        color: #fff0d5;
+      }
+
+      .workflow-progress li[data-state="failed"] {
+        color: #ff9a8f;
+      }
+
+      .workflow-progress li[data-presentation="current"] {
+        color: #fff0d5;
+        font-weight: 700;
+      }
+
+      .workflow-progress li[data-business="failed"],
+      .workflow-progress li[data-presentation="failed"] {
+        color: #ff9a8f;
+      }
+
+      .workflow-progress li[data-presentation="complete"] {
+        color: #d7b879;
+      }
+
+      .entry-transition {
+        position: fixed;
+        z-index: 20;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        color: #f0d4aa;
+        background: #050607;
+        text-align: center;
+        pointer-events: none;
+      }
+
+      .entry-transition[hidden] {
+        display: none;
+      }
+
+      .entry-transition.entering {
+        animation: enter-particle-space 1ms ease-in forwards;
+      }
+
+      @keyframes enter-particle-space {
+        to {
+          opacity: 0;
+          visibility: hidden;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .entry-transition.entering {
+          animation-duration: 1ms;
+        }
+
+        #scene,
+        #map-transition {
+          transition-duration: 1ms !important;
+        }
       }
 
       @media (max-width: 760px) {
@@ -489,16 +617,19 @@
     </script>
   </head>
   <body>
+    <div id="map-transition" aria-label="Map of all loaded NASA FIRMS fire detections"></div>
     <div id="scene" tabindex="0" aria-label="Interactive three-dimensional wildfire data particle landscape"></div>
     <header class="topbar">
       <div class="brand">
         <h1>Wildfire Echo · Generate</h1>
-        <p>Selected hotspot as an isolated particle cloud</p>
+        <p>All valid hotspot detections in geographic particle space</p>
       </div>
       <nav class="toolbar" aria-label="Scene controls">
-        <a href="/transform" id="back-button">Back</a>
+        <a href="/" id="back-button">Back to atlas</a>
         <button id="reset-view" type="button">Reset view</button>
         <button id="pause-motion" type="button">Pause motion</button>
+        <button id="skip-performance" type="button">Skip transition</button>
+        <button id="stop-workflow" type="button">Stop</button>
         <button id="about-button" type="button">About</button>
       </nav>
     </header>
@@ -522,6 +653,10 @@
         <div class="data-pair"><span>Observation · UTC</span><span id="active-time">—</span></div>
         <div class="data-pair"><span>FRP</span><span id="active-frp">—</span></div>
         <div class="data-pair"><span>Confidence</span><span id="active-confidence">—</span></div>
+        <p class="eyebrow">Automatic selection</p>
+        <p class="readout">Selected by FRP: highest eligible value; ties use the latest observation. Not a danger ranking.</p>
+        <p class="eyebrow">Workflow stages</p>
+        <ol class="workflow-progress" id="workflow-progress" aria-live="polite"></ol>
       </div>
     </aside>
 
@@ -538,19 +673,23 @@
         <div class="data-pair"><span>Wind speed</span><span id="weather-speed">—</span></div>
         <div class="data-pair"><span>Wind from</span><span id="weather-direction">—</span></div>
 
+        <p class="eyebrow">Validated transformation outputs</p>
+        <p class="readout" id="transformation-results">—</p>
+
         <p class="eyebrow">Visual mapping</p>
         <div class="legend">
           <span><i class="swatch"></i>FRP color</span><span>log-normalized 0–100 MW</span>
           <span>Cluster density</span><span>0.35 + 1.65 × normalized FRP</span>
-          <span>Rendered detection</span><span>selected hotspot only</span>
+          <span>Rendered detections</span><span>all valid-coordinate records</span>
+          <span>Weather effects</span><span>automatic selection only</span>
           <span>Selection</span><span>pulsing halo</span>
         </div>
         <p class="wind-legend">
           Normalized FRP = log1p(clamp(FRP, 0, 100)) / log(101). Missing FRP is neutral.
         </p>
         <p class="wind-legend" id="motion-mapping">
-          The selected hotspot is the only rendered detection. Motion and height are artistic parameters,
-          not measured terrain or local wind observations.
+          All valid-coordinate records retain their geographic arrangement. Weather effects apply only to the automatically selected hotspot.
+          Motion and height are artistic parameters, not measured terrain or local wind observations.
         </p>
         <div class="data-pair"><span>Motion</span><span id="motion-state">Running</span></div>
         <div class="data-pair"><span>Generated pulse · not measured</span><span id="pulse-value">—</span></div>
@@ -569,27 +708,36 @@
 
     <p class="bottom-note">Data-driven artistic expression, not a fire or smoke spread simulation.</p>
     <p class="status-line" id="scene-status" role="status" aria-live="polite">Preparing data landscape…</p>
+    <div class="entry-transition" id="entry-transition" aria-live="polite" hidden>
+      <p>Initializing particle space…</p>
+    </div>
     <section class="empty-state" id="empty-state" hidden>
       <h2>No valid hotspot records were loaded</h2>
-      <p>Return to California Fire Atlas and load FIRMS data before generating a scene.</p>
+      <p>Return to California Fire Atlas and click Start to load FIRMS data before entering the scene.</p>
     </section>
     <section class="scene-error" id="scene-error" hidden>
       <div>
         <h2>3D view unavailable</h2>
         <p id="scene-error-message">This browser could not initialize WebGL. Your fire and weather data are still saved.</p>
-        <a class="error-return" href="/transform">Return to map</a>
+        <button class="error-return" id="retry-scene" type="button">Retry 3D initialization</button>
+        <a class="error-return" href="/">Return to atlas</a>
       </div>
     </section>
 
     <dialog id="about-dialog">
       <h2>About this visualization</h2>
-      <p>The isolated point cloud is anchored to the selected NASA FIRMS hotspot detection. Nearby particles are an artistic rendering of that record, not additional fire detections. Other loaded records are not rendered in this view.</p>
+      <p>Each valid-coordinate NASA FIRMS record is represented in its geographic position. The automatically selected hotspot is distinguished by a halo.</p>
       <p>FRP uses a logarithmic color and density mapping. Retrieved weather affects only the selected hotspot's bounded artistic animation.</p>
-      <p>The 48,000-particle budget is dedicated to the selected detection. Other loaded detections remain available in the record count but are not rendered in this isolated view.</p>
+      <p>The 48,000-particle budget is distributed across loaded records. No additional detections are implied by the artistic particles.</p>
       <p>Vertical position, particle paths, and the generated pulse are visual parameters. They do not represent terrain, measured height, fire growth, or smoke transport.</p>
       <button class="about-close" id="about-close" type="button">Close</button>
     </dialog>
 
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
     <script type="module">
       const transferText = sessionStorage.getItem("wildfireEchoTransfer");
       const atlasText = sessionStorage.getItem("wildfireEchoFires");
@@ -597,8 +745,138 @@
       const sceneStatus = document.getElementById("scene-status");
       const emptyState = document.getElementById("empty-state");
       const errorOverlay = document.getElementById("scene-error");
+      const entryTransition = document.getElementById("entry-transition");
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const pageLifecycle = new AbortController();
+      const phaseLabels = {
+        loading_fires: "1 · Load NASA FIRMS",
+        revealing_fires: "2 · Reveal fire records",
+        selecting_fire: "3 · Select by FRP",
+        focusing_map: "4 · Focus selected coordinate",
+        requesting_weather: "5 · Request weather",
+        revealing_weather: "6 · Reveal weather",
+        transforming_data: "7 · Translate measured inputs",
+        transitioning_to_3d: "8 · Transition into 3D",
+        exploring: "9 · Explore particle space"
+      };
+      let phaseStates = {};
+      let skipTransition = false;
+      let transitionController = new AbortController();
+      const transitionMap = L.map("map-transition", {
+        zoomControl: false,
+        attributionControl: false,
+        dragging: false,
+        scrollWheelZoom: false,
+        doubleClickZoom: false,
+        keyboard: false,
+        tap: false
+      }).setView([37.2, -119.5], 6);
+      const transitionFireLayer = L.layerGroup().addTo(transitionMap);
+      let transitionMapRemoved = false;
+      function removeTransitionMap() {
+        if (transitionMapRemoved) return;
+        transitionMapRemoved = true;
+        transitionMap.remove();
+      }
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 18,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+      }).addTo(transitionMap);
+
+      try {
+        phaseStates = JSON.parse(sessionStorage.getItem("wildfireEchoWorkflow") || "{}").phases || {};
+      } catch (error) {
+        showError(`Workflow status could not be restored: ${error instanceof Error ? error.message : "invalid session data"}`);
+      }
+
+      function renderWorkflowSteps() {
+        const list = document.getElementById("workflow-progress");
+        list.replaceChildren();
+        for (const [phase, label] of Object.entries(phaseLabels)) {
+          const item = document.createElement("li");
+          const state = phaseStates[phase] || {
+            business: "waiting",
+            presentation: "waiting",
+            message: "Waiting."
+          };
+          item.dataset.business = state.business;
+          item.dataset.presentation = state.presentation;
+          item.textContent =
+            `${label} · ${state.business === "complete" ? "data ready" : state.business === "running" ? "processing" : state.business === "failed" ? "failed" : "waiting"} · ${state.message}`;
+          list.append(item);
+        }
+      }
+
+      function setWorkflowPhase(phase, business, presentation, message) {
+        phaseStates[phase] = { business, presentation, message };
+        sessionStorage.setItem("wildfireEchoWorkflow", JSON.stringify({
+          phases: phaseStates,
+          activePhase: phase
+        }));
+        renderWorkflowSteps();
+      }
+
+      listenPage(window, "pagehide", () => {
+        transitionController.abort();
+        removeTransitionMap();
+      }, { once: true });
+      listenPage(document.getElementById("stop-workflow"), "click", () => {
+        transitionController.abort();
+        window.location.assign("/");
+      });
+      listenPage(document.getElementById("skip-performance"), "click", () => {
+        if (skipTransition) return;
+        skipTransition = true;
+        transitionController.abort();
+        document.getElementById("skip-performance").disabled = true;
+        sceneStatus.textContent = "Transition performance skipped; the real scene is ready.";
+      });
+
+      function waitForTransition(element, propertyName, duration, signal) {
+        if (reducedMotion || skipTransition) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+          let timer;
+          const cleanup = () => {
+            window.clearTimeout(timer);
+            element.removeEventListener("transitionend", onTransitionEnd);
+            signal.removeEventListener("abort", onAbort);
+            transitionController.signal.removeEventListener("abort", onSkip);
+          };
+          const finish = (error = null) => {
+            cleanup();
+            if (error) reject(error);
+            else resolve();
+          };
+          const onTransitionEnd = (event) => {
+            if (event.target === element && event.propertyName === propertyName) finish();
+          };
+          const onAbort = () => finish(new DOMException("Scene transition stopped.", "AbortError"));
+          const onSkip = () => finish();
+          element.addEventListener("transitionend", onTransitionEnd);
+          signal.addEventListener("abort", onAbort, { once: true });
+          transitionController.signal.addEventListener("abort", onSkip, { once: true });
+          timer = window.setTimeout(finish, duration + 900);
+        });
+      }
+
+      function drawTransitionMap(fires, activeIndex) {
+        transitionFireLayer.clearLayers();
+        for (const [index, fire] of fires.entries()) {
+          L.circleMarker([fire.latitude, fire.longitude], {
+            radius: index === activeIndex ? 8 : 5,
+            weight: index === activeIndex ? 2.5 : 1,
+            color: index === activeIndex ? "#fff1d1" : "#d8cfc1",
+            fillColor: index === activeIndex ? "#ffbd59" : "#ed3b22",
+            fillOpacity: index === activeIndex ? 1 : 0.82,
+            opacity: index === activeIndex ? 1 : 0.72,
+            className: `map-transition-marker ${index === activeIndex ? "active" : "inactive"}`
+          }).addTo(transitionFireLayer);
+        }
+        const bounds = L.latLngBounds(fires.map((fire) => [fire.latitude, fire.longitude]));
+        if (bounds.isValid()) {
+          transitionMap.fitBounds(bounds, { padding: [100, 120], maxZoom: 9, animate: false });
+        }
+      }
 
       function listenPage(target, eventName, handler, options = {}) {
         target.addEventListener(eventName, handler, { ...options, signal: pageLifecycle.signal });
@@ -615,11 +893,20 @@
             : null;
 
       function showError(message) {
+        entryTransition.hidden = true;
         document.getElementById("scene-error-message").textContent = message;
         errorOverlay.hidden = false;
         sceneStatus.textContent = "3D renderer unavailable";
+        try {
+          setWorkflowPhase("transitioning_to_3d", "failed", "failed", message);
+        } catch (storageError) {
+          document.getElementById("scene-error-message").textContent =
+            `${message} Workflow status could not be saved: ${storageError instanceof Error ? storageError.message : "storage unavailable"}`;
+        }
       }
 
+      renderWorkflowSteps();
+      listenPage(document.getElementById("retry-scene"), "click", () => window.location.reload());
       const aboutDialog = document.getElementById("about-dialog");
       listenPage(document.getElementById("about-button"), "click", () => aboutDialog.showModal());
       listenPage(document.getElementById("about-close"), "click", () => aboutDialog.close());
@@ -647,23 +934,32 @@
         transfer = transferText ? JSON.parse(transferText) : null;
         atlas = atlasText ? JSON.parse(atlasText) : null;
       } catch {
-        showError("Saved session data could not be read. Return to the transformation page and transfer the data again.");
+        showError("Saved session data could not be read. Return to the atlas and click Start to run the workflow again.");
       }
 
       if (!transfer || !Array.isArray(atlas?.fires)) {
+        entryTransition.hidden = true;
         emptyState.hidden = false;
         if (!Array.isArray(atlas?.fires)) {
           sceneStatus.textContent = "No saved hotspot detection records";
         } else {
-          emptyState.querySelector("h2").textContent = "Transfer data before generating";
+          emptyState.querySelector("h2").textContent = "Run the automatic workflow first";
           emptyState.querySelector("p").textContent =
-            "Return to the transformation page and transfer a selected hotspot with its weather and parameters.";
+            "Return to California Fire Atlas and click Start to load, select, and process a hotspot.";
           sceneStatus.textContent = "No transferred hotspot data";
         }
       } else {
         const fire = transfer.fire;
         const weather = transfer.weather;
         const parameters = transfer.transformed?.parameters;
+        const requiredParameters = [
+          "pitchHz",
+          "tempoBpm",
+          "downwindDegrees",
+          "dx",
+          "dy",
+          "particleOpacity"
+        ];
         const fires = atlas.fires.filter((record) =>
           Number.isFinite(record.latitude) &&
           Number.isFinite(record.longitude) &&
@@ -678,17 +974,22 @@
         document.getElementById("query-time").textContent =
           atlas.loadedAt ? new Date(atlas.loadedAt).toISOString().replace("T", " ").replace("Z", "") : "Unknown";
         document.getElementById("record-count").textContent =
-          `${fires.length.toLocaleString()} loaded detection records`;
+          `${fires.length.toLocaleString()} valid-coordinate records (${Number.isInteger(atlas.recordCount) ? atlas.recordCount.toLocaleString() : fires.length.toLocaleString()} received)`;
 
         if (
           !fire ||
           !weather?.current ||
           !parameters ||
+          requiredParameters.some((name) =>
+            !Object.prototype.hasOwnProperty.call(parameters, name) ||
+            (parameters[name] !== null && !Number.isFinite(parameters[name]))
+          ) ||
           !Number.isFinite(fire.latitude) ||
           !Number.isFinite(fire.longitude)
         ) {
-          showError("The selected hotspot, weather, or transformed parameters are missing. Return to the transformation page.");
+          showError("The selected hotspot, weather, or transformed parameters are missing. Return to the atlas and click Start again.");
         } else if (fires.length === 0) {
+          entryTransition.hidden = true;
           emptyState.hidden = false;
           sceneStatus.textContent = "No valid hotspot detection records";
         } else {
@@ -713,6 +1014,8 @@
             normalizedTime(record.time) === normalizedTime(fire.time) &&
             (frp === null || safeNumber(record.frp) === frp)
           );
+          drawTransitionMap(fires, activeObservationIndex);
+          transitionMap.invalidateSize({ pan: false });
 
           document.getElementById("active-coordinates").textContent =
             `${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°`;
@@ -738,6 +1041,16 @@
               : `${windSpeed.toFixed(1)} ${weatherUnits.wind_speed_10m || "unit unavailable"}`;
           document.getElementById("weather-direction").textContent =
             windDirection === null ? "Unavailable" : `${windDirection.toFixed(0)}°`;
+          const displayParameter = (value, digits) =>
+            typeof value === "number" && Number.isFinite(value)
+              ? value.toFixed(digits)
+              : "unavailable";
+          document.getElementById("transformation-results").textContent =
+            `Pitch ${displayParameter(parameters.pitchHz, 1)} Hz · ` +
+            `tempo ${displayParameter(parameters.tempoBpm, 1)} BPM · ` +
+            `downwind ${displayParameter(parameters.downwindDegrees, 1)}° ` +
+            `(dx ${displayParameter(parameters.dx, 3)}, dy ${displayParameter(parameters.dy, 3)}) · ` +
+            `opacity ${displayParameter(parameters.particleOpacity, 2)}`;
 
           if (reducedMotion) {
             document.getElementById("pause-motion").textContent = "Start motion";
@@ -746,9 +1059,18 @@
 
           try {
             if (activeObservationIndex === -1) {
-              throw new Error("The selected hotspot is not present in the loaded NASA records. Return to the atlas and transfer the data again.");
+              throw new Error("The selected hotspot is not present in the loaded NASA records. Return to the atlas and click Start again.");
             }
+            setWorkflowPhase(
+              "transitioning_to_3d",
+              "running",
+              "current",
+              "Initializing the 3D scene while the real 2D map remains visible."
+            );
             const THREE = await import("three");
+            if (pageLifecycle.signal.aborted) {
+              throw new DOMException("3D initialization was stopped.", "AbortError");
+            }
             let scene;
             let camera;
             let renderer;
@@ -761,6 +1083,7 @@
             let frameGeometry;
             let frameMaterial;
             let animationFrame = 0;
+            let cameraTransitionFrame = 0;
             let disposed = false;
             let paused = reducedMotion;
             let startTime = performance.now();
@@ -790,7 +1113,12 @@
             camera = new THREE.PerspectiveCamera(42, aspect, 0.03, 100);
 
             const selectedRecord = fires[activeObservationIndex];
-            const projected = [{ record: selectedRecord, x: 0, z: 0 }];
+            const referenceLatitudeRadians = (latitude * Math.PI) / 180;
+            const projected = fires.map((record) => ({
+              record,
+              x: record.longitude * Math.cos(referenceLatitudeRadians),
+              z: -record.latitude
+            }));
             const geographicBounds = projected.reduce((bounds, item) => ({
               minX: Math.min(bounds.minX, item.x),
               maxX: Math.max(bounds.maxX, item.x),
@@ -811,7 +1139,7 @@
               item.x = (item.x - centerX) * sceneScale;
               item.z = (item.z - centerZ) * sceneScale;
             }
-            const activeIndex = 0;
+            const activeIndex = projected.findIndex((item) => item.record === selectedRecord);
 
             const globalParticleBudget = 48000;
             const pointBudget = globalParticleBudget;
@@ -956,7 +1284,10 @@
               minZ: Infinity,
               maxZ: -Infinity
             });
-            const framePadding = Math.max(...pointRanges.map((cluster) => cluster.spread)) + 0.2;
+            const framePadding = pointRanges.reduce(
+              (maximum, cluster) => Math.max(maximum, cluster.spread),
+              0
+            ) + 0.2;
             const frameMinX = projectedBounds.minX - framePadding;
             const frameMaxX = projectedBounds.maxX + framePadding;
             const frameMinZ = projectedBounds.minZ - framePadding;
@@ -1024,7 +1355,7 @@
               0.8
             );
             const radius = Math.max(8.5, Math.min(25, projectedSpan * 1.65 + 2));
-            let cameraRadius = radius;
+            let cameraRadius = radius * 1.25;
             let yaw = 0.25;
             let elevation = 0.6;
             const target = new THREE.Vector3(0, 0, 0);
@@ -1040,14 +1371,64 @@
             }
             updateCamera();
 
+            function animateCameraApproach() {
+              const targetRadius = radius;
+              if (reducedMotion || skipTransition) {
+                cameraRadius = targetRadius;
+                updateCamera();
+                return Promise.resolve();
+              }
+              const initialRadius = cameraRadius;
+              const duration = 900;
+              const cameraStartedAt = performance.now();
+              return new Promise((resolve, reject) => {
+                let settled = false;
+                const cleanup = () => {
+                  window.cancelAnimationFrame(cameraTransitionFrame);
+                  pageLifecycle.signal.removeEventListener("abort", onAbort);
+                  transitionController.signal.removeEventListener("abort", onSkip);
+                };
+                const finish = (error = null) => {
+                  if (settled) return;
+                  settled = true;
+                  cleanup();
+                  if (error) reject(error);
+                  else resolve();
+                };
+                const onAbort = () => finish(new DOMException("Scene transition stopped.", "AbortError"));
+                const onSkip = () => {
+                  cameraRadius = targetRadius;
+                  updateCamera();
+                  if (paused) renderFrame(performance.now());
+                  finish();
+                };
+                const animate = (now) => {
+                  if (settled) return;
+                  const progress = Math.min(1, (now - cameraStartedAt) / duration);
+                  const eased = 1 - Math.pow(1 - progress, 3);
+                  cameraRadius = initialRadius + (targetRadius - initialRadius) * eased;
+                  updateCamera();
+                  if (paused) renderFrame(now);
+                  if (progress >= 1) finish();
+                  else cameraTransitionFrame = window.requestAnimationFrame(animate);
+                };
+                pageLifecycle.signal.addEventListener("abort", onAbort, { once: true });
+                transitionController.signal.addEventListener("abort", onSkip, { once: true });
+                cameraTransitionFrame = window.requestAnimationFrame(animate);
+              });
+            }
+
             let dragging = false;
             let pointerX = 0;
             let pointerY = 0;
+            let orbiting = false;
             function onPointerDown(event) {
               if (!event.isPrimary || (event.button !== undefined && event.button !== 0)) return;
               dragging = true;
+              orbiting = event.shiftKey;
               pointerX = event.clientX;
               pointerY = event.clientY;
+              sceneElement.classList.add("is-dragging");
               sceneElement.setPointerCapture(event.pointerId);
               sceneElement.focus({ preventScroll: true });
             }
@@ -1057,13 +1438,23 @@
               const deltaY = event.clientY - pointerY;
               pointerX = event.clientX;
               pointerY = event.clientY;
-              yaw -= deltaX * 0.005;
-              elevation = THREE.MathUtils.clamp(elevation + deltaY * 0.004, 0.08, 1.35);
+              if (orbiting) {
+                yaw -= deltaX * 0.005;
+                elevation = THREE.MathUtils.clamp(elevation + deltaY * 0.004, 0.08, 1.35);
+              } else {
+                const worldUnitsPerPixel =
+                  (2 * cameraRadius * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) /
+                  Math.max(1, sceneElement.clientHeight);
+                target.x -= deltaX * worldUnitsPerPixel * Math.cos(yaw);
+                target.z += deltaX * worldUnitsPerPixel * Math.sin(yaw);
+                target.y += deltaY * worldUnitsPerPixel;
+              }
               updateCamera();
               if (paused) renderFrame(performance.now());
             }
             function onPointerUp(event) {
               dragging = false;
+              sceneElement.classList.remove("is-dragging");
               if (sceneElement.hasPointerCapture(event.pointerId)) {
                 sceneElement.releasePointerCapture(event.pointerId);
               }
@@ -1098,6 +1489,7 @@
               particleMaterial.size = 0.015;
               yaw = 0.25;
               elevation = 0.6;
+              target.set(0, 0, 0);
               updateCamera();
               if (paused) renderFrame(performance.now());
             });
@@ -1234,7 +1626,7 @@
             }
 
             sceneStatus.textContent =
-              `Selected detection only · ${totalParticles.toLocaleString()} particles · ${fires.length.toLocaleString()} records loaded`;
+              `${fires.length.toLocaleString()} hotspot clusters · ${totalParticles.toLocaleString()} particles · selected weather effects`;
             const motionNotes = [];
             if (windSpeedKmh === null) {
               motionNotes.push("wind speed unavailable; slow baseline sway applies");
@@ -1252,14 +1644,16 @@
               motionNotes.push(`humidity sets selected-cluster spread ×${humidityFactor.toFixed(2)}`);
             }
             document.getElementById("motion-mapping").textContent =
-              `${motionNotes.join("; ")}. Only the selected record is rendered. Height and motion are artistic parameters, not measured terrain or a weather simulation.`;
+              `${motionNotes.join("; ")}. All valid records retain their geographic arrangement; only the selected cluster receives weather-driven effects. Height and motion are artistic parameters, not measured terrain or a weather simulation.`;
 
             function disposeScene() {
               if (disposed) return;
               disposed = true;
               window.cancelAnimationFrame(animationFrame);
+              window.cancelAnimationFrame(cameraTransitionFrame);
               for (const removeListener of listeners) removeListener();
               pageLifecycle.abort();
+              removeTransitionMap();
               for (const resource of renderResources) resource.dispose();
               renderer.dispose();
               renderer.forceContextLoss();
@@ -1268,9 +1662,38 @@
             listenPage(window, "pagehide", disposeScene, { once: true });
             listenPage(window, "beforeunload", disposeScene, { once: true });
             animationFrame = window.requestAnimationFrame(draw);
+            sceneStatus.textContent =
+              `${fires.length.toLocaleString()} hotspot clusters · ${totalParticles.toLocaleString()} particles · selected weather effects`;
+            setWorkflowPhase(
+              "transitioning_to_3d",
+              "complete",
+              "current",
+              "3D clusters and the active halo are ready; fading the map only now."
+            );
+            sceneElement.classList.add("scene-ready");
+            document.getElementById("map-transition").classList.add("map-fading");
+            await Promise.all([
+              waitForTransition(sceneElement, "opacity", 900, pageLifecycle.signal),
+              waitForTransition(document.getElementById("map-transition"), "opacity", 900, pageLifecycle.signal)
+            ]);
+            removeTransitionMap();
+            setWorkflowPhase(
+              "transitioning_to_3d",
+              "complete",
+              "complete",
+              `${fires.length.toLocaleString()} geographic clusters transitioned from the 2D map.`
+            );
+            setWorkflowPhase("exploring", "running", "current", "Moving the camera into the final particle-space view.");
+            await animateCameraApproach();
+            setWorkflowPhase("exploring", "complete", "complete", "Scene ready for drag, zoom, pause, and exploration.");
+            document.getElementById("skip-performance").disabled = true;
+            sceneStatus.textContent =
+              `${fires.length.toLocaleString()} hotspot clusters · ${totalParticles.toLocaleString()} particles · drag to explore`;
           } catch (error) {
-            const detail = error instanceof Error ? error.message : "Unknown initialization error.";
-            showError(`Unable to load or initialize the 3D renderer. Check the connection and WebGL support. ${detail}`);
+            if (!pageLifecycle.signal.aborted) {
+              const detail = error instanceof Error ? error.message : "Unknown initialization error.";
+              showError(`Unable to load or initialize the 3D renderer. Check the connection and WebGL support. ${detail}`);
+            }
           }
         }
       }

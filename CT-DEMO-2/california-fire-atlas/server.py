@@ -23,6 +23,17 @@ FIRMS_MAP_KEY = os.environ.get("FIRMS_MAP_KEY", "").strip()
 
 class FireAtlasHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/assets/contour-map.jpg":
+            try:
+                with open("assets/contour-map.jpg", "rb") as image:
+                    content = image.read()
+            except OSError:
+                self.send_error(500, "Could not read assets/contour-map.jpg.")
+                return
+
+            self._send_response(200, content, "image/jpeg")
+            return
+
         page_path = {
             "/": "index.html",
             "/index.html": "index.html",

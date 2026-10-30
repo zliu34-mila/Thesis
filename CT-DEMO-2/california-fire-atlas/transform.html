@@ -225,6 +225,28 @@
         text-align: center;
       }
 
+      .stage-transition {
+        position: fixed;
+        z-index: 5;
+        inset: 0;
+        display: none;
+        place-items: center;
+        color: #f0d4aa;
+        background: #050607;
+        font-size: 1rem;
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .stage-transition.leaving {
+        display: grid;
+        animation: transition-to-particle-space 850ms ease-in forwards;
+      }
+
+      @keyframes transition-to-particle-space {
+        to { opacity: 1; }
+      }
+
       .no-data a {
         color: #ffcf83;
       }
@@ -300,16 +322,17 @@
           <span>Current weather model data · <span id="weather-valid-time">Weather time unavailable</span> UTC</span>
           <div class="footer-actions">
             <a class="back-link" href="/">Back to California Fire Atlas</a>
-            <a class="generate-button" id="generate-button" href="/generate">Generate</a>
+            <span id="scene-transition-status">3D scene will open automatically after validation.</span>
           </div>
         </div>
       </div>
     </section>
     <section class="no-data" id="no-data" hidden>
       <h1>Transformation data unavailable</h1>
-      <p>Return to the atlas, select a hotspot, load its weather, and transfer the data again.</p>
+      <p>Return to the atlas and click Start to run the automatic workflow again.</p>
       <a href="/">Back to California Fire Atlas</a>
     </section>
+    <div class="stage-transition" id="stage-transition" aria-live="polite">Entering particle space…</div>
 
     <script
       src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
@@ -333,8 +356,7 @@
       }).addTo(map);
 
       const transferText = sessionStorage.getItem("wildfireEchoTransfer");
-      const generateButton = document.getElementById("generate-button");
-      generateButton.hidden = true;
+      const stageTransition = document.getElementById("stage-transition");
       if (!transferText) {
         document.querySelector(".screen-label").hidden = true;
         document.querySelector(".transform-panel").hidden = true;
@@ -488,7 +510,12 @@
             formula: formulas.particleOpacity,
             reason: missingReasons.particleOpacity
           });
-          generateButton.hidden = false;
+          const workflowText = document.getElementById("scene-transition-status");
+          workflowText.textContent = "Parameters validated; opening the 3D scene automatically.";
+          stageTransition.addEventListener("animationend", () => {
+            window.location.assign("/generate");
+          }, { once: true });
+          stageTransition.classList.add("leaving");
         } catch (error) {
           document.querySelector(".screen-label").hidden = true;
           document.querySelector(".transform-panel").hidden = true;
